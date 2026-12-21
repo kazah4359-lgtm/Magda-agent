@@ -1,0 +1,45 @@
+name: Auto-merge Claude PRs
+
+# Merges a pull request automatically when every commit in it was made by Claude
+# (the Claude GitHub App) and the branch lives in this repository (no forks).
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  automerge:
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check that all commits are from Claude
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          others=$(gh api "repos/$REPO/pulls/$PR/commits" --paginate \
+            --jq '.[] | select((.author.login // "") != "claude" and (.author.login // "") != "claude[bot]") | .sha')
+          if [ -n "$others" ]; then
+            echo "Not all commits are from Claude, skipping: $others"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Merge
+        if: steps.check.outputs.ok == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          sleep 30
+          gh pr merge "$PR" --repo "$REPO" --merge
