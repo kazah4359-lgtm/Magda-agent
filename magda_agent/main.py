@@ -18,6 +18,24 @@ CONSCIOUSNESS_API_URL = os.getenv("CONSCIOUSNESS_API_URL", "http://consciousness
 # Initialize Bot and Dispatcher
 BOT_TOKEN = os.getenv("BOT_TOKEN", "dummy_token")
 
+
+def _api_headers() -> Dict[str, str]:
+    """Return the auth headers the Consciousness API requires.
+
+    The API rejects every request except /health unless it carries
+    ``Authorization: Bearer <MAGDA_API_TOKEN>``, so the bot must send the
+    same token that the API service is configured with.
+    """
+    token = os.getenv("MAGDA_API_TOKEN")
+    if not token:
+        return {}
+    return {"Authorization": f"Bearer {token}"}
+
+
+def _api_client(timeout: float) -> httpx.AsyncClient:
+    """Create an HTTP client for the Consciousness API with auth headers set."""
+    return httpx.AsyncClient(timeout=timeout, headers=_api_headers())
+
 class WhitelistMiddleware(BaseMiddleware):
     def __init__(self):
         super().__init__()
@@ -56,7 +74,7 @@ async def command_start_handler(message: Message) -> None:
 async def command_state_handler(message: Message) -> None:
     """Returns the internal state of the agent from the microservice."""
     try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
+        async with _api_client(10.0) as client:
             # Pass user_id if available to get user-specific state
             params = {}
             if message.from_user and message.from_user.id:
@@ -99,7 +117,7 @@ async def command_task_handler(message: Message) -> None:
         await message.answer("Usage: <code>/task &lt;goal&gt;</code>\nExample: <code>/task research the top 3 Python web frameworks and summarize tradeoffs</code>")
         return
     try:
-        async with httpx.AsyncClient(timeout=15.0) as client:
+        async with _api_client(15.0) as client:
             payload = {"goal": goal}
             if message.from_user and message.from_user.id:
                 payload["user_id"] = message.from_user.id
@@ -122,7 +140,7 @@ async def command_tasks_handler(message: Message) -> None:
         params = {}
         if message.from_user and message.from_user.id:
             params["user_id"] = message.from_user.id
-        async with httpx.AsyncClient(timeout=15.0) as client:
+        async with _api_client(15.0) as client:
             response = await client.get(f"{CONSCIOUSNESS_API_URL}/tasks", params=params)
             response.raise_for_status()
             tasks = response.json().get("tasks", [])
@@ -147,7 +165,7 @@ async def _task_action(message: Message, action: str) -> None:
         await message.answer(f"Usage: <code>/{action} &lt;task_id&gt;</code>")
         return
     try:
-        async with httpx.AsyncClient(timeout=15.0) as client:
+        async with _api_client(15.0) as client:
             response = await client.post(f"{CONSCIOUSNESS_API_URL}/tasks/{task_id}/{action}")
         if response.status_code == 200:
             await message.answer(f"Task <code>{task_id}</code>: {action} requested.")
@@ -181,7 +199,7 @@ async def task_progress_poller(bot: Bot, interval: float = 5.0) -> None:
     while True:
         await asyncio.sleep(interval)
         try:
-            async with httpx.AsyncClient(timeout=15.0) as client:
+            async with _api_client(15.0) as client:
                 resp = await client.get(f"{CONSCIOUSNESS_API_URL}/tasks")
                 resp.raise_for_status()
                 tasks = resp.json().get("tasks", [])
@@ -231,7 +249,7 @@ async def voice_message_handler(message: Message) -> None:
             os.remove(local_ogg)
 
         # Send to Consciousness API
-        async with httpx.AsyncClient(timeout=180.0) as client:
+        async with _api_client(180.0) as client:
             payload = {"text": text}
             if message.from_user and message.from_user.id:
                 payload["user_id"] = message.from_user.id
@@ -268,7 +286,7 @@ async def main_message_handler(message: Message) -> None:
     await message.bot.send_chat_action(chat_id=message.chat.id, action="typing")
 
     try:
-        async with httpx.AsyncClient(timeout=180.0) as client:
+        async with _api_client(180.0) as client:
             payload = {"text": message.text}
             if message.from_user and message.from_user.id:
                 payload["user_id"] = message.from_user.id
@@ -300,6 +318,11 @@ async def main() -> None:
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, stream=sys.stdout)
     if BOT_TOKEN != "dummy_token":
+        if not os.getenv("MAGDA_API_TOKEN"):
+            logging.warning(
+                "MAGDA_API_TOKEN is not set: the Consciousness API will reject the bot's requests. "
+                "Set the same MAGDA_API_TOKEN for the bot and the API service."
+            )
         try:
             asyncio.run(main())
         except (KeyboardInterrupt, SystemExit):
